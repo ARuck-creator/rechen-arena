@@ -1,0 +1,96 @@
+:root {
+  --bg: #120a2a;
+  --bg2: #1e1247;
+  --card: #2a1b5e;
+  --text: #fff;
+  --muted: #b9addf;
+  --good: #06d6a0;
+  --bad: #ff4d6d;
+  --gold: #ffd60a;
+  --radius: 22px;
+  font-family: ui-rounded, 'SF Pro Rounded', system-ui, -apple-system, sans-serif;
+  color: var(--text);
+  background: radial-gradient(circle at 20% 0%, #3b1d8f 0%, var(--bg) 60%) fixed;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100dvh;
+  overscroll-behavior: none;
+  touch-action: manipulation;
+}
+
+#app {
+  min-height: 100dvh;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  border: none;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.btn {
+  background: var(--me, #8338ec);
+  color: #fff;
+  font-weight: 800;
+  font-size: 1.2rem;
+  padding: 0.8rem 1.4rem;
+  border-radius: 999px;
+  box-shadow: 0 6px 0 rgba(0, 0, 0, 0.35);
+  transition: transform 0.08s;
+}
+.btn:active {
+  transform: translateY(4px);
+  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.35);
+}
+.btn.ghost {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.panel {
+  background: var(--card);
+  border-radius: var(--radius);
+  padding: 1rem 1.2rem;
+  box-shadow: 0 8px 0 rgba(0, 0, 0, 0.25);
+}
+
+h1,
+h2,
+h3 {
+  margin: 0;
+  font-weight: 900;
+}
+
+.shake {
+  animation: shake 0.4s;
+}
+.shake-big {
+  animation: shake-big 0.6s;
+}
+@keyframes shake {
+  0%, 100% { transform: translate(0, 0); }
+  20% { transform: translate(-8px, 2px); }
+  40% { transform: translate(8px, -2px); }
+  60% { transform: translate(-6px, 0); }
+  80% { transform: translate(6px, 2px); }
+}
+@keyframes shake-big {
+  0%, 100% { transform: translate(0, 0) rotate(0); }
+  10% { transform: translate(-20px, 8px) rotate(-2deg); }
+  30% { transform: translate(18px, -10px) rotate(2deg); }
+  50% { transform: translate(-14px, 6px) rotate(-1deg); }
+  70% { transform: translate(10px, -4px) rotate(1deg); }
+  90% { transform: translate(-4px, 2px) rotate(0); }
+}
