@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { app } from '../lib/store.svelte';
   import { levelOf } from '../lib/game';
+  import { formatSec } from '../lib/session';
   import { confetti, rain } from '../lib/fx';
   import { say, sfxFanfare, sfxLevelUp } from '../lib/audio';
 
@@ -11,6 +12,19 @@
   const pct = s.answered ? Math.round((s.correct / s.answered) * 100) : 0;
   const stars = pct >= 95 ? 3 : pct >= 80 ? 2 : pct >= 50 ? 1 : 0;
   const verdict = ['Weiter üben!', 'Gut gemacht!', 'Stark!', 'PERFEKT!'][stars];
+  // Tempo wird nur mit sich selbst verglichen, nie mit anderen Kindern.
+  const sp = r.speed;
+  const speedLine = !sp
+    ? ''
+    : sp.record
+      ? 'Neuer persönlicher Rekord!'
+      : sp.deltaMs === null
+        ? 'Das ist dein erster Messwert in dieser Übung.'
+        : sp.deltaMs > 0
+          ? `${formatSec(sp.deltaMs)} s schneller als beim letzten Mal`
+          : sp.deltaMs < 0
+            ? `${formatSec(-sp.deltaMs)} s langsamer als beim letzten Mal`
+            : 'Genauso schnell wie beim letzten Mal';
 
   onMount(() => {
     sfxFanfare();
@@ -35,6 +49,21 @@
     <div class="panel"><b>+{s.xp}</b><small>XP</small></div>
     <div class="panel"><b>🔥 {p.streak}</b><small>Tage in Folge</small></div>
   </div>
+
+  {#if sp}
+    <div class="panel speed">
+      <h2>⏱️ Tempo: Ø {formatSec(sp.avgMs)} s</h2>
+      <p>{speedLine}</p>
+    </div>
+  {/if}
+
+  {#if r.challengeDone}
+    <p class="note">🏁 Tagesziel geschafft!</p>
+  {/if}
+
+  {#if r.targetChange}
+    <p class="note">🎯 Zielzeit angepasst: {formatSec(r.targetChange.from * 1000)} s → {formatSec(r.targetChange.to * 1000)} s</p>
+  {/if}
 
   {#if r.usedJoker}
     <p class="note">🃏 Dein Wochen-Joker hat deine Serie gerettet!</p>
@@ -113,6 +142,12 @@
   }
   .levelup {
     border: 4px solid var(--gold);
+  }
+  .speed p {
+    margin: 0.3rem 0 0;
+  }
+  .speed h2 {
+    margin: 0;
   }
   .badges {
     display: flex;
