@@ -1,5 +1,5 @@
 // Speicherung im Browser (IndexedDB). Alles bleibt auf dem Gerät.
-import type { Profile } from './game';
+import { migrateProfile, type Profile } from './game';
 
 const DB = 'rechen-arena';
 const STORE = 'profiles';
@@ -23,7 +23,9 @@ async function tx<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBReq
   });
 }
 
-export const loadProfiles = () => tx<Profile[]>('readonly', (s) => s.getAll() as IDBRequest<Profile[]>);
+// Gespeicherte Profile werden beim Laden ergänzt, nie ersetzt: Fächer, XP und Serie bleiben erhalten.
+export const loadProfiles = async (): Promise<Profile[]> =>
+  (await tx<Profile[]>('readonly', (s) => s.getAll() as IDBRequest<Profile[]>)).map(migrateProfile);
 export const saveProfile = (p: Profile) => tx('readwrite', (s) => s.put(p));
 export const deleteProfile = (id: string) => tx('readwrite', (s) => s.delete(id));
 
@@ -52,6 +54,7 @@ export function exportBackup(profiles: Profile[]) {
 export async function importBackup(file: File): Promise<Profile[]> {
   const data = JSON.parse(await file.text());
   if (data?.app !== 'rechen-arena' || !Array.isArray(data.profiles)) throw new Error('Keine Rechen-Arena-Sicherung');
-  for (const p of data.profiles as Profile[]) await saveProfile(p);
-  return data.profiles;
+  const profiles = (data.profiles as Partial<Profile>[]).map((p) => migrateProfile(p as Profile));
+  for (const p of profiles) await saveProfile(p);
+  return profiles;
 }

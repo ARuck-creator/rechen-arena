@@ -9,6 +9,12 @@ export interface Settings {
   voice: boolean;
 }
 
+/** Tempo eines Modus: Durchschnitt der richtigen Antworten in ms, letzte Übung und persönlicher Rekord. */
+export interface SpeedRecord {
+  last: number;
+  best?: number;
+}
+
 export interface Profile {
   id: string;
   name: string;
@@ -23,6 +29,10 @@ export interface Profile {
   cards: Record<string, CardState>;
   stats: { answered: number; correct: number; bestCombo: number; sessions: number };
   settings: Settings;
+  /** Tempo je Modus (Schlüssel = Modul-ID oder "challenge") */
+  speed: Record<string, SpeedRecord>;
+  challengeDay: number; // Tag der letzten geschafften Tages-Challenge, -1 = nie
+  challenges: number; // geschaffte Tages-Challenges insgesamt
 }
 
 export const AVATARS = ['🦖', '🦄', '🐉', '🦊', '🐼', '🦁', '🐸', '🐙', '🤖', '👽', '🦈', '🐯', '🦉', '🐵', '🚀', '⚡'];
@@ -43,6 +53,32 @@ export function newProfile(name: string, avatar: string, color: string): Profile
     cards: {},
     stats: { answered: 0, correct: 0, bestCombo: 0, sessions: 0 },
     settings: { targetSec: 4, sound: true, voice: true },
+    speed: {},
+    challengeDay: -1,
+    challenges: 0,
+  };
+}
+
+/**
+ * Ergänzt Felder, die in neueren Versionen dazugekommen sind. Vorhandene Werte
+ * (Fächer, XP, Serie, Abzeichen, Einstellungen) bleiben unverändert.
+ */
+export function migrateProfile(raw: Partial<Profile> & { id: string }): Profile {
+  const base = newProfile(raw.name ?? '', raw.avatar ?? '🦖', raw.color ?? '#8338ec');
+  return {
+    ...base,
+    ...raw,
+    xp: raw.xp ?? 0,
+    streak: raw.streak ?? 0,
+    lastDay: raw.lastDay ?? -1,
+    jokerWeek: raw.jokerWeek ?? -1,
+    badges: raw.badges ?? {},
+    cards: raw.cards ?? {},
+    stats: { ...base.stats, ...raw.stats },
+    settings: { ...base.settings, ...raw.settings },
+    speed: raw.speed ?? {},
+    challengeDay: raw.challengeDay ?? -1,
+    challenges: raw.challenges ?? 0,
   };
 }
 
@@ -116,8 +152,43 @@ export function currentStreak(p: Profile, day: number) {
 
 // ---------- Abzeichen ----------
 
+// ---------- Tempo und Zielzeit ----------
+
+/** Mindestanzahl richtiger Antworten, damit eine Übung als Tempo zählt. */
+export const MIN_SPEED_SAMPLES = 5;
+
+export interface SpeedResult {
+  counted: boolean;
+  avgMs: number;
+  /** Positiv = schneller als bei der letzten Übung in diesem Modus. */
+  deltaMs: number | null;
+  record: boolean;
+}
+
+const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
+
+/** Verbucht das Tempo einer Übung. Zählt nur ab ausreichend richtigen Antworten. */
+export function recordSpeed(p: Profile, key: string, samplesMs: number[]): SpeedResult {
+  const prev = p.speed[key];
+  if (samplesMs.length < MIN_SPEED_SAMPLES) return { counted: false, avgMs: Math.round(mean(samplesMs)), deltaMs: null, record: false };
+  const avgMs = Math.round(mean(samplesMs));
+  const deltaMs = prev ? prev.last - avgMs : null;
+  const record = prev?.best !== undefined && avgMs < prev.best;
+  p.speed[key] = { last: avgMs, best: prev?.best === undefined ? avgMs : Math.min(prev.best, avgMs) };
+  return { counted: true, avgMs, deltaMs, record };
+}
+
+/**
+ * Neue Zielzeit nach einem Level-Up: gemessene Durchschnittszeit (ohne Modul-Faktor) + 10 %.
+ * Geht in beide Richtungen, bleibt aber zwischen 1 und 15 Sekunden. Auf halbe Sekunden gerundet.
+ */
+export function tuneTarget(normAvgMs: number): number {
+  const sec = (normAvgMs * 1.1) / 1000;
+  return Math.min(15, Math.max(1, Math.round(sec * 2) / 2));
+}
+
 export interface SessionStats {
-  module: ModuleId | 'bonus';
+  module: ModuleId | 'bonus' | 'challenge';
   answered: number;
   correct: number;
   maxCombo: number;
@@ -142,6 +213,7 @@ export const BADGES: Badge[] = [
   { id: 'perfekt', emoji: '💎', name: 'Fehlerlos', desc: 'Übung mit mindestens 15 Aufgaben ohne Fehler', check: (_p, s) => !!s && s.answered >= 15 && s.correct === s.answered },
   { id: 'richtig-100', emoji: '💯', name: 'Hunderter', desc: '100 richtige Antworten', check: (p) => p.stats.correct >= 100 },
   { id: 'richtig-1000', emoji: '🏆', name: 'Tausender', desc: '1000 richtige Antworten', check: (p) => p.stats.correct >= 1000 },
+  { id: 'challenge-1', emoji: '🏁', name: 'Tagesziel', desc: 'Tages-Challenge geschafft', check: (p) => p.challenges >= 1 },
   { id: 'serie-3', emoji: '📅', name: 'Dranbleiber', desc: '3 Tage in Folge geübt', check: (p) => p.streak >= 3 },
   { id: 'serie-7', emoji: '🗓️', name: 'Wochen-Held', desc: '7 Tage in Folge geübt', check: (p) => p.streak >= 7 },
   { id: 'serie-30', emoji: '👑', name: 'Monats-Monarch', desc: '30 Tage in Folge geübt', check: (p) => p.streak >= 30 },

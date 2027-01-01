@@ -42,9 +42,12 @@
   </div>
 
   <div class="panel">
-    <h3>Zielzeit für „schnell“: {p.settings.targetSec} Sekunden</h3>
-    <p>Nur schnelle richtige Antworten bringen eine Karte ins nächste Fach. Schwerere Module bekommen automatisch mehr Zeit.</p>
-    <input type="range" min="2" max="12" step="1" bind:value={p.settings.targetSec} onchange={save} />
+    <h3>Zielzeit für „schnell“: {p.settings.targetSec.toLocaleString('de-DE', { minimumFractionDigits: 1 })} Sekunden</h3>
+    <p>
+      Nur schnelle richtige Antworten bringen eine Karte ins nächste Fach. Schwerere Module bekommen automatisch mehr Zeit.
+      Bei jedem Level-Up passt die App die Zeit an deine gemessene Durchschnittszeit plus 10 % an.
+    </p>
+    <input type="range" min="1" max="15" step="0.5" bind:value={p.settings.targetSec} onchange={save} />
   </div>
 
   <div class="panel toggles">

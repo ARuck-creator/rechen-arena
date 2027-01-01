@@ -1,48 +1,96 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import { app, persist } from '../lib/store.svelte';
-  import { CARD_BY_ID, cardsOf, moduleInfo, type Task } from '../lib/cards';
+  import { CARD_BY_ID, cardsOf, moduleInfo, type ModuleId, type Task } from '../lib/cards';
   import { answer, pickSession, shuffle, today } from '../lib/leitner';
-  import { awardBadges, comboMultiplier, levelOf, updateStreak, xpFor, type SessionStats } from '../lib/game';
+  import {
+    awardBadges,
+    comboMultiplier,
+    levelOf,
+    MIN_SPEED_SAMPLES,
+    recordSpeed,
+    tuneTarget,
+    updateStreak,
+    xpFor,
+    type SessionStats,
+  } from '../lib/game';
+  import { CHALLENGE_MINUTES, CHALLENGE_ORDER, formatClock, freeSlot, spreadAnswers } from '../lib/session';
   import { say, sfxBoom, sfxCorrect, sfxFanfare, sfxLevelUp, sfxWrong } from '../lib/audio';
   import { confetti, emojiBurst, rain, shake } from '../lib/fx';
   import Keypad from '../components/Keypad.svelte';
 
   interface Item {
     cardId: string;
+    module: ModuleId;
+    /** Nummer der Stufe (bei der Tages-Challenge die Übungsart, sonst 0) */
+    stage: number;
     task: Task;
     repeat: boolean;
   }
 
   const p = app.profile!;
-  const mod = moduleInfo(app.module);
   const day = today();
-  const targetMs = p.settings.targetSec * mod.timeFactor * 1000;
+  const challenge = app.challenge;
+  const bonus = app.bonus;
+  const modules: ModuleId[] = challenge ? CHALLENGE_ORDER : [app.module];
+  const stageModules: ModuleId[] = [];
+  const built: Item[] = [];
 
-  const ordered = cardsOf(app.module).map((c) => c.id);
-  const ids = app.bonus
-    ? shuffle(ordered.filter((id) => p.cards[id])).slice(0, 15)
-    : shuffle(pickSession(ordered, p.cards, day));
+  // Aufgaben je Übungsart. Gleiche Ergebnisse stehen nicht direkt hintereinander.
+  for (const m of modules) {
+    const ordered = cardsOf(m).map((c) => c.id);
+    const ids = bonus
+      ? shuffle(ordered.filter((id) => p.cards[id])).slice(0, 15)
+      : shuffle(pickSession(ordered, p.cards, day));
+    if (!ids.length) continue;
+    const stage = stageModules.length;
+    stageModules.push(m);
+    const made: Item[] = ids.map((id) => ({
+      cardId: id,
+      module: m,
+      stage,
+      task: CARD_BY_ID.get(id)!.make(),
+      repeat: false,
+    }));
+    built.push(...spreadAnswers(made, (i) => i.task.answer));
+  }
 
-  let queue = $state<Item[]>(ids.map((id) => ({ cardId: id, task: CARD_BY_ID.get(id)!.make(), repeat: false })));
+  const firstCount = built.length;
+  let queue = $state<Item[]>(built);
   let idx = $state(0);
   let input = $state('');
   let combo = $state(0);
-  let feedback = $state<null | 'right' | 'wrong'>(null);
-  let shout = $state<{ text: string; key: number } | null>(null);
-  let elapsed = $state(0);
+  let feedback = $state<null | 'wrong'>(null);
+  let banner = $state<{ text: string; key: number } | null>(null);
+  let cardMs = $state(0);
+  let sessionMs = $state(0);
+  let goalReached = $state(false);
   let shownAt = performance.now();
+  const startedAt = performance.now();
   let raf = 0;
+  let pending: ReturnType<typeof setTimeout> | undefined;
   let locked = false;
+  let finished = false;
   const levelBefore = levelOf(p.xp).level;
-  const stats: SessionStats = { module: app.bonus ? 'bonus' : app.module, answered: 0, correct: 0, maxCombo: 0, xp: 0 };
+  const stats: SessionStats = {
+    module: challenge ? 'challenge' : bonus ? 'bonus' : app.module,
+    answered: 0,
+    correct: 0,
+    maxCombo: 0,
+    xp: 0,
+  };
+  /** Richtige Antworten dieser Übung: Zeit in ms und Faktor des Moduls */
+  const samples: { ms: number; factor: number }[] = [];
   let taskEl: HTMLDivElement | undefined = $state();
+  let bannerEl: HTMLDivElement | undefined = $state();
 
+  const goalMs = CHALLENGE_MINUTES * 60000;
   const item = $derived(queue[idx]);
   const parts = $derived(item ? item.task.text.split('?') : []);
-  const firstCount = ids.length;
   const done = $derived(queue.slice(0, idx).filter((q) => !q.repeat).length);
-  const timeLeft = $derived(Math.max(0, 1 - elapsed / targetMs));
+  const targetOf = (it: Item) => p.settings.targetSec * moduleInfo(it.module).timeFactor * 1000;
+  const timeLeft = $derived(item ? Math.max(0, 1 - cardMs / targetOf(item)) : 0);
+  const stageName = $derived(item ? moduleInfo(item.module).name : '');
 
   const PHRASES: Record<number, string> = {
     5: 'Gut so!',
@@ -56,26 +104,44 @@
   };
 
   function tick() {
-    elapsed = performance.now() - shownAt;
+    const now = performance.now();
+    cardMs = now - shownAt;
+    sessionMs = now - startedAt;
+    if (challenge && !goalReached && sessionMs >= goalMs) {
+      goalReached = true;
+      showBanner('🏁 Tagesziel geschafft! Du darfst weitermachen.');
+    }
     raf = requestAnimationFrame(tick);
   }
   onMount(() => {
     shownAt = performance.now();
     raf = requestAnimationFrame(tick);
   });
-  onDestroy(() => cancelAnimationFrame(raf));
+  onDestroy(() => {
+    cancelAnimationFrame(raf);
+    clearTimeout(pending);
+  });
 
-  function showShout(text: string) {
-    shout = { text, key: Math.random() };
+  /** Meldung in eigener Zeile über der Rechnung, nie darüber. */
+  function showBanner(text: string) {
+    banner = { text, key: Math.random() };
+  }
+
+  function announceLevel(level: number) {
+    showBanner(`LEVEL ${level}! ${levelOf(p.xp).title}`);
+    sfxLevelUp();
+    say(`Level ${level}!`);
+    rain(['⬆️', '🌟', '🏆']);
   }
 
   function origin() {
-    const r = taskEl?.getBoundingClientRect();
+    // Konfetti startet über der Meldungszeile, nicht über der Rechnung.
+    const r = (bannerEl ?? taskEl)?.getBoundingClientRect();
     return r ? [r.left + r.width / 2, r.top + r.height / 2] : [innerWidth / 2, innerHeight / 3];
   }
 
   function press(k: string) {
-    if (locked || !item) return;
+    if (locked || finished || !item) return;
     if (k === 'del') {
       input = input.slice(0, -1);
       return;
@@ -86,30 +152,30 @@
   }
 
   function check() {
-    locked = true;
+    const it = item;
     const ms = performance.now() - shownAt;
-    const correct = Number(input) === item.task.answer;
-    const fast = ms <= targetMs;
+    const correct = Number(input) === it.task.answer;
+    const fast = ms <= targetOf(it);
     const lvlBefore = levelOf(p.xp).level;
 
-    if (!item.repeat) {
+    if (!it.repeat) {
       stats.answered++;
       p.stats.answered++;
-      if (!app.bonus) p.cards[item.cardId] = answer(p.cards[item.cardId], correct, fast, day);
+      if (!bonus) p.cards[it.cardId] = answer(p.cards[it.cardId], correct, fast, day);
     }
 
     if (correct) {
+      if (!it.repeat) samples.push({ ms, factor: moduleInfo(it.module).timeFactor });
       combo++;
       const gain = xpFor(true, fast, combo);
       p.xp += gain;
       stats.xp += gain;
-      if (!item.repeat) {
+      if (!it.repeat) {
         stats.correct++;
         p.stats.correct++;
       }
       stats.maxCombo = Math.max(stats.maxCombo, combo);
       p.stats.bestCombo = Math.max(p.stats.bestCombo, combo);
-      feedback = 'right';
       sfxCorrect(combo);
       const [x, y] = origin();
       confetti(x, y, 25 + combo * 3, 8 + Math.min(combo, 20) / 2);
@@ -117,7 +183,7 @@
 
       if (PHRASES[combo] || (combo > 50 && combo % 10 === 0)) {
         const text = PHRASES[combo] ?? 'Wahnsinn!';
-        showShout(`${combo}er-COMBO! ${text}`);
+        showBanner(`${combo}er-COMBO! ${text}`);
         say(text);
         sfxFanfare();
         if (combo >= 25) {
@@ -134,49 +200,96 @@
       feedback = 'wrong';
       sfxWrong();
       shake('klein');
-      // Falsche Aufgabe kommt nach drei anderen noch einmal.
-      const again: Item = { cardId: item.cardId, task: item.task, repeat: true };
-      queue.splice(Math.min(idx + 4, queue.length), 0, again);
+      // Falsche Aufgabe kommt nach drei anderen noch einmal, nicht direkt neben einer gleichen Lösung.
+      const again: Item = { cardId: it.cardId, module: it.module, stage: it.stage, task: it.task, repeat: true };
+      const at = freeSlot(
+        queue.map((q) => q.task.answer),
+        idx + 4,
+        it.task.answer,
+      );
+      queue.splice(at, 0, again);
     }
 
     const lvlAfter = levelOf(p.xp).level;
-    if (lvlAfter > lvlBefore) {
-      setTimeout(() => {
-        sfxLevelUp();
-        showShout(`LEVEL ${lvlAfter}! ${levelOf(p.xp).title}`);
-        say(`Level ${lvlAfter}!`);
-        rain(['⬆️', '🌟', '🏆']);
-      }, 300);
-    }
+    if (lvlAfter > lvlBefore) announceLevel(lvlAfter);
 
     void persist();
-    setTimeout(next, correct ? 350 : 1600);
+    if (correct) {
+      // Richtig: sofort die nächste Karte, ohne Sperre.
+      advance();
+    } else {
+      // Falsch: kurz gesperrt, damit die Lösung zu sehen ist. Danach geht es weiter.
+      locked = true;
+      pending = setTimeout(advance, 1600);
+    }
   }
 
-  function next() {
+  function advance() {
+    if (finished) return;
     feedback = null;
     input = '';
     idx++;
     locked = false;
     shownAt = performance.now();
-    if (idx >= queue.length) finish();
+    if (idx >= queue.length) void finish();
   }
 
   async function finish() {
+    if (finished) return;
+    finished = true;
+    clearTimeout(pending);
+    cancelAnimationFrame(raf);
+
     let usedJoker = false;
     if (stats.answered > 0) {
       p.stats.sessions++;
       usedJoker = updateStreak(p, day);
     }
+
+    const levelAfter = levelOf(p.xp).level;
+    const speed = recordSpeed(
+      p,
+      challenge ? 'challenge' : app.module,
+      samples.map((s) => s.ms),
+    );
+
+    // Level-Up: Zielzeit auf gemessene Zeit + 10 % setzen (in beide Richtungen).
+    let targetChange: null | { from: number; to: number } = null;
+    if (levelAfter > levelBefore && samples.length >= MIN_SPEED_SAMPLES) {
+      const from = p.settings.targetSec;
+      const normAvg = samples.reduce((sum, s) => sum + s.ms / s.factor, 0) / samples.length;
+      p.settings.targetSec = tuneTarget(normAvg);
+      if (p.settings.targetSec !== from) targetChange = { from, to: p.settings.targetSec };
+    }
+
+    const challengeDone = challenge && stats.answered > 0 && (goalReached || idx >= queue.length);
+    if (challengeDone && p.challengeDay !== day) {
+      p.challengeDay = day;
+      p.challenges++;
+    }
+
     const badges = awardBadges(p, day, stats);
     await persist();
-    app.lastResult = { stats, badges, levelBefore, levelAfter: levelOf(p.xp).level, usedJoker };
+    app.lastResult = {
+      stats,
+      badges,
+      levelBefore,
+      levelAfter,
+      usedJoker,
+      speed: speed.counted ? speed : null,
+      targetChange,
+      challengeDone: !!challengeDone,
+    };
     app.screen = 'result';
   }
 
   function quit() {
     if (stats.answered > 0) void finish();
-    else app.screen = 'home';
+    else {
+      finished = true;
+      clearTimeout(pending);
+      app.screen = 'home';
+    }
   }
 
   function onKey(e: KeyboardEvent) {
@@ -186,6 +299,7 @@
 
   function startBonus() {
     app.bonus = true;
+    app.challenge = false;
     app.screen = 'home';
     setTimeout(() => (app.screen = 'train'));
   }
@@ -197,10 +311,14 @@
   <div class="empty">
     <div class="big">🏖️</div>
     <h2>Für heute alles geschafft!</h2>
-    <p>Im Modul „{mod.name}“ ist gerade keine Karte fällig. Morgen geht's weiter.</p>
+    <p>
+      {challenge
+        ? 'In der Tages-Challenge ist gerade nichts fällig. Morgen geht’s weiter.'
+        : `Im Modul „${moduleInfo(app.module).name}“ ist gerade keine Karte fällig. Morgen geht's weiter.`}
+    </p>
     <div class="row">
       <button class="btn ghost" onclick={() => (app.screen = 'home')}>Zurück</button>
-      {#if ordered.some((id) => p.cards[id])}
+      {#if !challenge && cardsOf(app.module).some((c) => p.cards[c.id])}
         <button class="btn" onclick={startBonus}>🎮 Bonusrunde (nur XP)</button>
       {/if}
     </div>
@@ -213,6 +331,13 @@
       <span class="count">{Math.min(done + 1, firstCount)}/{firstCount}</span>
     </div>
 
+    <div class="meta">
+      <span>{challenge ? `Stufe ${item.stage + 1}/${stageModules.length} · ${stageName}` : stageName}</span>
+      {#if challenge}
+        <span class:goal={goalReached}>⏱ {formatClock(sessionMs)} / {CHALLENGE_MINUTES}:00</span>
+      {/if}
+    </div>
+
     <div class="combo" class:hot={combo >= 5}>
       {#if combo > 1}
         <b>{combo}</b> COMBO <span class="mult">×{comboMultiplier(combo)}</span>
@@ -221,7 +346,15 @@
       {/if}
     </div>
 
-    <div class="task" bind:this={taskEl} class:right={feedback === 'right'} class:wrong={feedback === 'wrong'}>
+    <div class="banner-slot" bind:this={bannerEl}>
+      {#if banner}
+        {#key banner.key}
+          <div class="banner">{banner.text}</div>
+        {/key}
+      {/if}
+    </div>
+
+    <div class="task" bind:this={taskEl} class:wrong={feedback === 'wrong'}>
       <span>{parts[0]}</span>
       {#if parts.length === 1}<span class="eq">=</span>{/if}
       <span class="ans">
@@ -238,12 +371,6 @@
 
     <Keypad onpress={press} />
   </div>
-
-  {#if shout}
-    {#key shout.key}
-      <div class="shout">{shout.text}</div>
-    {/key}
-  {/if}
 {/if}
 
 <style>
@@ -299,6 +426,17 @@
     font-weight: 800;
     color: var(--muted);
   }
+  .meta {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    width: min(720px, 100%);
+    font-weight: 800;
+    color: var(--muted);
+  }
+  .meta .goal {
+    color: var(--good);
+  }
   .combo {
     font-size: 1.4rem;
     font-weight: 900;
@@ -324,6 +462,42 @@
     border-radius: 8px;
     padding: 0 0.4rem;
   }
+  /* Meldungen haben eine eigene Zeile über der Rechnung und verdecken nie Zahlen. */
+  .banner-slot {
+    min-height: 3.2rem;
+    width: min(720px, 100%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .banner {
+    font-size: clamp(1.3rem, 4.5vw, 2.4rem);
+    font-weight: 900;
+    color: var(--gold);
+    -webkit-text-stroke: 1.5px #000;
+    text-shadow: 0 4px 0 #ff4d6d;
+    text-align: center;
+    white-space: nowrap;
+    animation: banner-in 1.8s both;
+  }
+  @keyframes banner-in {
+    0% {
+      transform: scale(0.4);
+      opacity: 0;
+    }
+    15% {
+      transform: scale(1.08);
+      opacity: 1;
+    }
+    30%,
+    75% {
+      transform: scale(1);
+      opacity: 1;
+    }
+    100% {
+      opacity: 0;
+    }
+  }
   .task {
     font-size: clamp(3rem, 12vw, 6.5rem);
     font-weight: 900;
@@ -334,12 +508,7 @@
     padding: 0.3em 0.6em;
     border-radius: 32px;
     box-shadow: 0 10px 0 rgba(0, 0, 0, 0.3);
-    transition: transform 0.1s;
     white-space: nowrap;
-  }
-  .task.right {
-    background: var(--good);
-    transform: scale(1.08);
   }
   .task.wrong {
     background: var(--bad);
@@ -352,7 +521,6 @@
     text-align: center;
     color: var(--gold);
   }
-  .task.right .ans,
   .task.wrong .ans {
     color: #fff;
   }
@@ -373,41 +541,6 @@
   }
   .timer div.slow {
     background: var(--muted);
-  }
-  .shout {
-    position: fixed;
-    top: 30%;
-    left: 50%;
-    z-index: 90;
-    pointer-events: none;
-    font-size: clamp(2rem, 7vw, 4.5rem);
-    font-weight: 900;
-    text-align: center;
-    color: var(--gold);
-    -webkit-text-stroke: 3px #000;
-    text-shadow: 0 8px 0 #ff4d6d;
-    animation: shout 1.6s forwards;
-    white-space: nowrap;
-  }
-  @keyframes shout {
-    0% {
-      transform: translate(-50%, -50%) scale(0.2) rotate(-20deg);
-      opacity: 0;
-    }
-    15% {
-      transform: translate(-50%, -50%) scale(1.3) rotate(5deg);
-      opacity: 1;
-    }
-    30% {
-      transform: translate(-50%, -50%) scale(1) rotate(-3deg);
-    }
-    80% {
-      opacity: 1;
-    }
-    100% {
-      transform: translate(-50%, -120%) scale(1.1);
-      opacity: 0;
-    }
   }
   .empty {
     display: flex;

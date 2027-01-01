@@ -1,8 +1,9 @@
 <script lang="ts">
   import { app } from '../lib/store.svelte';
   import { MODULES, cardsOf, type ModuleId } from '../lib/cards';
-  import { boxCounts, dueCount, today } from '../lib/leitner';
+  import { boxCounts, dueCount, pickSession, today } from '../lib/leitner';
   import { currentStreak, levelOf } from '../lib/game';
+  import { CHALLENGE_MINUTES, CHALLENGE_ORDER } from '../lib/session';
 
   const p = $derived(app.profile!);
   const lvl = $derived(levelOf(p.xp));
@@ -16,9 +17,22 @@
     }),
   );
 
+  // Tages-Challenge: wie viele Aufgaben heute insgesamt anstehen.
+  const challengeTasks = $derived(
+    CHALLENGE_ORDER.reduce((n, m) => n + pickSession(cardsOf(m).map((c) => c.id), p.cards, day).length, 0),
+  );
+  const challengeDone = $derived(p.challengeDay === day);
+
   function start(id: ModuleId) {
     app.module = id;
     app.bonus = false;
+    app.challenge = false;
+    app.screen = 'train';
+  }
+
+  function startChallenge() {
+    app.bonus = false;
+    app.challenge = true;
     app.screen = 'train';
   }
 </script>
@@ -39,6 +53,23 @@
     </div>
   </header>
 
+  <section class="challenge panel" class:done={challengeDone}>
+    <div class="ch-text">
+      <h2>🏁 Tages-Challenge</h2>
+      <small>
+        {#if challengeDone}
+          Heute geschafft ✓ · weiterüben ist trotzdem möglich
+        {:else}
+          Ca. {CHALLENGE_MINUTES} Minuten, Aufgabe für Aufgabe, immer ein bisschen schwerer
+        {/if}
+      </small>
+    </div>
+    <button class="btn" onclick={startChallenge} disabled={challengeTasks === 0}>
+      {challengeTasks === 0 ? 'Heute alles geschafft' : `Start · ${challengeTasks} Aufgaben`}
+    </button>
+  </section>
+
+  <h3 class="heading">Alle Spielvarianten</h3>
   <div class="modules">
     {#each info as m (m.id)}
       <button class="mod panel" onclick={() => start(m.id)}>
@@ -208,5 +239,29 @@
   }
   nav .btn {
     font-size: 1rem;
+  }
+  .challenge {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    border: 4px solid var(--gold);
+    flex-wrap: wrap;
+  }
+  .challenge.done {
+    border-color: var(--good);
+  }
+  .ch-text {
+    flex: 1;
+    min-width: 200px;
+  }
+  .challenge h2 {
+    margin: 0;
+  }
+  .heading {
+    margin: 0.5rem 0 -0.4rem;
+    color: var(--muted);
+  }
+  .btn:disabled {
+    opacity: 0.5;
   }
 </style>
